@@ -32,22 +32,26 @@
         }
 
         html, body {
+            position: fixed;
+            inset: 0;
             width: 100%;
             height: 100%;
             overflow: hidden;
             background-color: var(--bg-deep);
             color: var(--text-main);
             font-family: var(--font-sans);
+            touch-action: manipulation;
         }
 
         /* =========================================================================
            2. 캔버스 및 레이아웃
            ========================================================================= */
         #game-container {
-            position: relative;
-            width: 100vw;
-            height: 100vh;
-            height: 100dvh;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
             overflow: hidden;
         }
 
@@ -520,7 +524,50 @@
 
         @media (max-width: 720px) {
             .reward-grid { grid-template-columns: 1fr; }
-            #build-panel { top: auto; bottom: 86px; left: 10px; max-width: 92vw; }
+            #hud-top { padding: 6px 8px; gap: 5px; }
+            .hud-group { gap: 4px; }
+            .hud-pill { padding: 4px 8px; font-size: 11px; gap: 5px; border-radius: 9px; }
+            .hud-label { font-size: 10px; }
+            .wave-bar-wrap { width: 44px; height: 6px; }
+            .btn-ui { padding: 5px 8px; font-size: 11px; border-radius: 8px; }
+            #build-panel { top: auto; bottom: 72px; left: 8px; max-width: calc(100vw - 16px); gap: 3px; }
+            .build-chip { font-size: 10px; padding: 2px 6px; }
+            #typing-dock { bottom: 8px; width: min(96vw, 520px); gap: 3px; }
+            .typing-box-row { padding: 4px 6px 4px 10px; border-radius: 12px; }
+            #typing-input { font-size: 16px; padding: 5px 2px; }
+            .btn-fire-mobile { padding: 7px 11px; font-size: 12px; }
+            .typing-hint { font-size: 10.5px; }
+        }
+
+        /* 모바일 가상 키보드 활성화 시 전장 시야 최대화 (컴팩트 모드) */
+        body.kbd-open #hud-top {
+            padding: 4px 6px;
+            gap: 4px;
+        }
+
+        body.kbd-open .hud-pill {
+            padding: 3px 7px;
+            font-size: 10.5px;
+        }
+
+        body.kbd-open .btn-ui {
+            padding: 4px 7px;
+            font-size: 10.5px;
+        }
+
+        body.kbd-open #build-panel,
+        body.kbd-open .typing-hint {
+            display: none;
+        }
+
+        body.kbd-open #typing-dock {
+            bottom: 4px;
+        }
+
+        body.kbd-open #banner-notify {
+            top: 24%;
+            font-size: 14px;
+            padding: 7px 16px;
         }
 
         .reward-card {
@@ -1704,9 +1751,18 @@
 
         let width = window.innerWidth;
         let height = window.innerHeight;
+        let worldW = width;
+        let worldH = height;
+        let worldScale = 1;
+        let safeTopWorld = 70;
+        let safeBottomWorld = height - 90;
         let centerX = width / 2;
         let centerY = height / 2;
+        let baseViewportHeight = window.innerHeight;
         const CASTLE_RADIUS = 56;
+        const gameContainer = document.getElementById('game-container');
+        const hudTopEl = document.getElementById('hud-top');
+        const typingDockEl = document.getElementById('typing-dock');
 
         let stars = [];
         let fireflies = [];
@@ -1780,17 +1836,86 @@
         }
 
         /* =========================================================================
-           6. 캔버스 리사이즈 및 다크 포레스트 배경 생성
+           6. 캔버스 리사이즈 및 다크 포레스트 배경 생성 (모바일 스케일 & 키보드 대응)
            ========================================================================= */
+        function shiftWorldEntities(dx, dy) {
+            if (!dx && !dy) return;
+            for (const m of monsters) { m.x += dx; m.y += dy; }
+            for (const p of projectiles) { p.x += dx; p.y += dy; }
+            for (const ep of enemyProjectiles) { ep.x += dx; ep.y += dy; }
+            for (const s of slimePuddles) { s.x += dx; s.y += dy; }
+            for (const z of magmaZones) { z.x += dx; z.y += dy; }
+            for (const pt of particles) { pt.x += dx; pt.y += dy; }
+            for (const ft of floatingTexts) { ft.x += dx; ft.y += dy; }
+            for (const ef of effects) {
+                if (typeof ef.x === 'number') ef.x += dx;
+                if (typeof ef.y === 'number') ef.y += dy;
+                if (typeof ef.x1 === 'number') { ef.x1 += dx; ef.y1 += dy; ef.x2 += dx; ef.y2 += dy; }
+            }
+            if (state.chest) {
+                state.chest.x += dx;
+                state.chest.y += dy;
+            }
+        }
+
         function resizeCanvas() {
+            const vv = window.visualViewport;
+            const viewW = Math.max(280, Math.round(vv ? vv.width : window.innerWidth));
+            const viewH = Math.max(220, Math.round(vv ? vv.height : window.innerHeight));
+            const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+
+            if (!vv || viewH > baseViewportHeight) {
+                baseViewportHeight = Math.max(baseViewportHeight, viewH);
+            }
+            const isKbdOpen = isMobileDevice && (baseViewportHeight - viewH > 120);
+            document.body.classList.toggle('kbd-open', isKbdOpen);
+
+            // 모바일 키보드 팝업 시 실제 보이는 뷰포트에 컨테이너를 정확히 밀착
+            gameContainer.style.top = offsetTop + 'px';
+            gameContainer.style.width = viewW + 'px';
+            gameContainer.style.height = viewH + 'px';
+
+            const prevCenterX = centerX;
+            const prevCenterY = centerY;
+            const hadEntities = monsters.length > 0 || !!state.chest || slimePuddles.length > 0 || magmaZones.length > 0;
+
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            width = window.innerWidth;
-            height = window.innerHeight;
+            width = viewW;
+            height = viewH;
             canvas.width = Math.floor(width * dpr);
             canvas.height = Math.floor(height * dpr);
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            centerX = width / 2;
-            centerY = height / 2;
+
+            // 상단 HUD와 하단 타이핑 입력창 높이를 측정해 실제 전장 가시 영역 계산
+            const hudH = hudTopEl ? hudTopEl.getBoundingClientRect().height : 56;
+            const dockRect = typingDockEl ? typingDockEl.getBoundingClientRect() : null;
+            const dockH = dockRect ? (dockRect.height + (isKbdOpen ? 10 : 18)) : 74;
+            const availH = Math.max(140, height - hudH - dockH);
+
+            // 모바일/좁은 화면에서도 원거리 몬스터(사거리 230px)와 팻말이 화면 안에 들어오도록 자동 줌 아웃
+            const minWorldW = 640;
+            const minPlayableH = 480;
+            worldScale = Math.min(1, width / minWorldW, availH / minPlayableH);
+            worldScale = Math.max(0.42, worldScale);
+
+            worldW = width / worldScale;
+            worldH = height / worldScale;
+            safeTopWorld = (hudH + 14) / worldScale;
+            safeBottomWorld = (height - dockH - 10) / worldScale;
+
+            centerX = worldW / 2;
+            centerY = (safeTopWorld + safeBottomWorld) / 2;
+
+            // 키보드 등장/해제 또는 화면 회전 시 기존 엔티티들이 성채 기준 상대 위치를 유지하도록 보정
+            if (hadEntities) {
+                shiftWorldEntities(centerX - prevCenterX, centerY - prevCenterY);
+                if (state.chest) {
+                    const padX = 72;
+                    state.chest.x = Math.max(padX, Math.min(worldW - padX, state.chest.x));
+                    state.chest.y = Math.max(safeTopWorld + 54, Math.min(safeBottomWorld - 32, state.chest.y));
+                }
+            }
+
             initEnvironment();
         }
 
@@ -1798,8 +1923,8 @@
             stars = [];
             for (let i = 0; i < 90; i++) {
                 stars.push({
-                    x: Math.random() * width,
-                    y: Math.random() * height,
+                    x: Math.random() * worldW,
+                    y: Math.random() * worldH,
                     r: Math.random() * 1.6 + 0.4,
                     phase: Math.random() * Math.PI * 2,
                     speed: Math.random() * 1.8 + 0.6
@@ -1808,8 +1933,8 @@
             fireflies = [];
             for (let i = 0; i < 26; i++) {
                 fireflies.push({
-                    x: Math.random() * width,
-                    y: Math.random() * height,
+                    x: Math.random() * worldW,
+                    y: Math.random() * worldH,
                     vx: (Math.random() - 0.5) * 18,
                     vy: (Math.random() - 0.5) * 18,
                     phase: Math.random() * Math.PI * 2,
@@ -1817,14 +1942,14 @@
                 });
             }
             trees = [];
-            const count = Math.max(38, Math.floor((width + height) / 34));
+            const count = Math.max(38, Math.floor((worldW + worldH) / 34));
             for (let i = 0; i < count; i++) {
                 const side = i % 4;
                 let tx = 0, ty = 0;
-                if (side === 0) { tx = Math.random() * width; ty = Math.random() * 44 - 10; }
-                else if (side === 1) { tx = Math.random() * width; ty = height - Math.random() * 42 + 10; }
-                else if (side === 2) { tx = Math.random() * 44 - 10; ty = Math.random() * height; }
-                else { tx = width - Math.random() * 44 + 10; ty = Math.random() * height; }
+                if (side === 0) { tx = Math.random() * worldW; ty = Math.random() * 44 - 10; }
+                else if (side === 1) { tx = Math.random() * worldW; ty = worldH - Math.random() * 42 + 10; }
+                else if (side === 2) { tx = Math.random() * 44 - 10; ty = Math.random() * worldH; }
+                else { tx = worldW - Math.random() * 44 + 10; ty = Math.random() * worldH; }
                 trees.push({
                     x: tx, y: ty,
                     size: Math.random() * 24 + 26,
@@ -1960,11 +2085,16 @@
         function spawnMonster(forceBoss) {
             const side = Math.floor(Math.random() * 4);
             let x = 0, y = 0;
-            const margin = 42;
-            if (side === 0) { x = Math.random() * (width - 120) + 60; y = -margin; }
-            else if (side === 1) { x = Math.random() * (width - 120) + 60; y = height + margin; }
-            else if (side === 2) { x = -margin; y = Math.random() * (height - 140) + 70; }
-            else { x = width + margin; y = Math.random() * (height - 140) + 70; }
+            const margin = worldScale < 0.85 ? 14 : 32;
+            const minX = 48;
+            const maxX = Math.max(minX + 40, worldW - 48);
+            const minY = Math.max(24, safeTopWorld + 18);
+            const maxY = Math.max(minY + 40, safeBottomWorld - 18);
+
+            if (side === 0) { x = Math.random() * (maxX - minX) + minX; y = Math.max(12, safeTopWorld - margin); }
+            else if (side === 1) { x = Math.random() * (maxX - minX) + minX; y = Math.min(worldH - 12, safeBottomWorld + margin); }
+            else if (side === 2) { x = -margin; y = Math.random() * (maxY - minY) + minY; }
+            else { x = worldW + margin; y = Math.random() * (maxY - minY) + minY; }
 
             const stScale = 1 + (state.stage - 1) * 0.28;
             let type = 'slime';
@@ -2083,9 +2213,10 @@
         function spawnTreasureChest() {
             if (state.chest) return;
             const angle = Math.random() * Math.PI * 2;
-            const dist = Math.min(width, height) * 0.34;
-            const cx = Math.max(110, Math.min(width - 110, centerX + Math.cos(angle) * dist));
-            const cy = Math.max(120, Math.min(height - 150, centerY + Math.sin(angle) * dist));
+            const playableH = Math.max(180, safeBottomWorld - safeTopWorld);
+            const dist = Math.min(worldW, playableH) * 0.34;
+            const cx = Math.max(82, Math.min(worldW - 82, centerX + Math.cos(angle) * dist));
+            const cy = Math.max(safeTopWorld + 62, Math.min(safeBottomWorld - 36, centerY + Math.sin(angle) * dist));
 
             state.chest = {
                 x: cx, y: cy,
@@ -2693,8 +2824,8 @@
 
             for (const f of fireflies) {
                 f.x += f.vx * dt; f.y += f.vy * dt;
-                if (f.x < 0) f.x = width; if (f.x > width) f.x = 0;
-                if (f.y < 0) f.y = height; if (f.y > height) f.y = 0;
+                if (f.x < 0) f.x = worldW; if (f.x > worldW) f.x = 0;
+                if (f.y < 0) f.y = worldH; if (f.y > worldH) f.y = 0;
             }
 
             if (state.mode !== 'playing') return;
@@ -2919,12 +3050,12 @@
         }
 
         function drawBackground() {
-            const grad = ctx.createRadialGradient(centerX, centerY, 40, centerX, centerY, Math.max(width, height) * 0.72);
+            const grad = ctx.createRadialGradient(centerX, centerY, 40, centerX, centerY, Math.max(worldW, worldH) * 0.72);
             grad.addColorStop(0, '#162238');
             grad.addColorStop(0.55, '#0c1322');
             grad.addColorStop(1, '#05080f');
             ctx.fillStyle = grad;
-            ctx.fillRect(0, 0, width, height);
+            ctx.fillRect(0, 0, worldW, worldH);
 
             for (const s of stars) {
                 const a = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(state.time * s.speed + s.phase));
@@ -3222,17 +3353,28 @@
             const isExact = currentInput.length > 0 && lowerWord === currentInput;
             const isPrefix = currentInput.length > 0 && lowerWord.startsWith(currentInput);
 
-            const wordFont = m.isBoss ? '900 16px "Malgun Gothic", sans-serif' : '700 14px "Malgun Gothic", sans-serif';
+            // 모바일 줌 아웃 시 팻말 글자가 너무 작아지지 않도록 가독성 보정
+            const signBoost = worldScale < 0.85 ? Math.min(1.42, 0.88 / worldScale) : 1;
+            const fontSize = Math.round((m.isBoss ? 16 : 14) * signBoost);
+            const wordFont = `${m.isBoss ? 900 : 700} ${fontSize}px "Malgun Gothic", sans-serif`;
             ctx.font = wordFont;
             const textW = ctx.measureText(word).width;
-            const boxW = Math.max(60, textW + 24);
-            const boxH = m.isBoss ? 30 : 26;
-            const x = m.x - boxW / 2;
-            const y = m.y - m.radius - boxH - 16;
+            const boxW = Math.max(60 * signBoost, textW + 22 * signBoost);
+            const boxH = Math.round((m.isBoss ? 30 : 26) * signBoost);
+
+            // 팻말이 화면 좌우·상단 HUD·하단 키보드 밖으로 나가지 않도록 안전 클램핑
+            const padX = 10 / worldScale;
+            const rawX = m.x - boxW / 2;
+            const rawY = m.y - m.radius - boxH - 16;
+            const x = Math.max(padX, Math.min(worldW - padX - boxW, rawX));
+            const minSignY = safeTopWorld + (m.critImmune || m.canSteal || m.canRegen ? 24 : 10);
+            const maxSignY = safeBottomWorld - boxH - 6;
+            const y = Math.max(minSignY, Math.min(maxSignY, rawY));
+            const signCenterX = x + boxW / 2;
 
             // 나무 기둥
             ctx.fillStyle = '#5c3a21';
-            ctx.fillRect(m.x - 2.5, y + boxH, 5, 13);
+            ctx.fillRect(signCenterX - 2.5, y + boxH, 5, 13);
 
             // 나무 팻말 배경
             ctx.fillStyle = m.wordSwapFlash > 0 ? '#854d0e' : (isExact ? '#0c4a6e' : (m.isBoss ? '#450a0a' : '#3b2414'));
@@ -3256,11 +3398,11 @@
             if (isExact) {
                 ctx.textAlign = 'center';
                 ctx.fillStyle = '#7dd3fc';
-                ctx.fillText(word, m.x, ty);
+                ctx.fillText(word, signCenterX, ty);
             } else if (isPrefix) {
                 const matched = word.slice(0, currentInput.length);
                 const rest = word.slice(currentInput.length);
-                const startX = m.x - textW / 2;
+                const startX = signCenterX - textW / 2;
                 ctx.textAlign = 'left';
                 ctx.fillStyle = '#fcd34d';
                 ctx.fillText(matched, startX, ty);
@@ -3269,13 +3411,13 @@
             } else {
                 ctx.textAlign = 'center';
                 ctx.fillStyle = m.isBoss ? '#fca5a5' : '#fef3c7';
-                ctx.fillText(word, m.x, ty);
+                ctx.fillText(word, signCenterX, ty);
             }
             ctx.restore();
 
             // 2) HP 바
             const hpRatio = Math.max(0, m.hp / m.maxHp);
-            const hpH = m.isBoss ? 7 : 5;
+            const hpH = Math.round((m.isBoss ? 7 : 5) * Math.min(1.25, signBoost));
             const hpY = y - hpH - 4;
             ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
             drawRoundRect(x, hpY, boxW, hpH, 3); ctx.fill();
@@ -3303,10 +3445,10 @@
             let topAnchorY = hpY - 4;
             if (badgeText) {
                 ctx.save();
-                ctx.font = '800 10px "Malgun Gothic", sans-serif';
+                ctx.font = `800 ${Math.round(10 * Math.min(1.25, signBoost))}px "Malgun Gothic", sans-serif`;
                 const bw = ctx.measureText(badgeText).width + 12;
-                const bh = 16;
-                const bx = m.x - bw / 2;
+                const bh = Math.round(16 * Math.min(1.2, signBoost));
+                const bx = signCenterX - bw / 2;
                 const by = hpY - bh - 4;
                 ctx.fillStyle = badgeBg;
                 drawRoundRect(bx, by, bw, bh, 8);
@@ -3317,7 +3459,7 @@
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillStyle = badgeColor;
-                ctx.fillText(badgeText, m.x, by + bh / 2 + 0.5);
+                ctx.fillText(badgeText, signCenterX, by + bh / 2 + 0.5);
                 ctx.restore();
                 topAnchorY = by - 4;
             }
@@ -3325,11 +3467,11 @@
             // 4) 완전 일치 시 ENTER! 안내 표시 (특성 배지 위쪽에 겹치지 않게 배치)
             if (isExact) {
                 ctx.save();
-                ctx.font = '800 10.5px sans-serif';
+                ctx.font = `800 ${Math.round(10.5 * Math.min(1.25, signBoost))}px sans-serif`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'bottom';
                 ctx.fillStyle = '#38bdf8';
-                ctx.fillText('ENTER!', m.x, topAnchorY);
+                ctx.fillText('ENTER!', signCenterX, topAnchorY);
                 ctx.restore();
             }
 
@@ -3374,6 +3516,7 @@
 
         function render() {
             ctx.save();
+            ctx.scale(worldScale, worldScale);
             if (state.screenShake > 0) {
                 const mag = state.screenShake * 15;
                 ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
@@ -3436,7 +3579,7 @@
 
             if (state.screenFlash > 0) {
                 ctx.fillStyle = `rgba(224, 242, 254, ${state.screenFlash * 1.8})`;
-                ctx.fillRect(0, 0, width, height);
+                ctx.fillRect(0, 0, worldW, worldH);
             }
             ctx.restore();
         }
@@ -3633,9 +3776,13 @@
         });
 
         window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 150));
         if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', resizeCanvas);
+            window.visualViewport.addEventListener('scroll', resizeCanvas);
         }
+        ui.typingInput.addEventListener('focus', () => setTimeout(resizeCanvas, 120));
+        ui.typingInput.addEventListener('blur', () => setTimeout(resizeCanvas, 120));
 
         function bootGame() {
             resizeCanvas();
